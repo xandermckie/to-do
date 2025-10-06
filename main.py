@@ -1,0 +1,264 @@
+import json
+import datetime
+from enum import Enum
+from typing import List, Dict, Optional
+import os
+
+class Priority(Enum):
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+    URGENT = 4
+
+class TodoItem:
+    def __init__(self, title: str, priority: Priority, daily: bool = False, completed: bool = False):
+        self.title = title
+        self.priority = priority
+        self.daily = daily
+        self.completed = completed
+        self.created_date = datetime.datetime.now().date()
+        self.completed_date = None
+    
+    def complete(self):
+        self.completed = True
+        self.completed_date = datetime.datetime.now().date()
+    
+    def reset(self):
+        if self.daily:
+            self.completed = False
+            self.completed_date = None
+    
+    def to_dict(self):
+        return {
+            'title': self.title,
+            'priority': self.priority.value,
+            'daily': self.daily,
+            'completed': self.completed,
+            'created_date': self.created_date.isoformat(),
+            'completed_date': self.completed_date.isoformat() if self.completed_date else None
+        }
+    
+    @classmethod
+    def from_dict(cls, data):
+        item = cls(
+            title=data['title'],
+            priority=Priority(data['priority']),
+            daily=data['daily'],
+            completed=data['completed']
+        )
+        item.created_date = datetime.date.fromisoformat(data['created_date'])
+        if data['completed_date']:
+            item.completed_date = datetime.date.fromisoformat(data['completed_date'])
+        return item
+
+class SmartTodoList:
+    def __init__(self, filename: str = "todo_data.json"):
+        self.filename = filename
+        self.items: List[TodoItem] = []
+        self.load_data()
+    
+    def add_item(self, title: str, priority: Priority, daily: bool = False):
+        """Add a new todo item"""
+        item = TodoItem(title, priority, daily)
+        self.items.append(item)
+        self.save_data()
+    
+    def complete_item(self, index: int):
+        """Mark an item as completed"""
+        if 0 <= index < len(self.items):
+            self.items[index].complete()
+            self.save_data()
+        else:
+            print("Invalid item index!")
+    
+    def remove_item(self, index: int):
+        """Remove an item from the list"""
+        if 0 <= index < len(self.items):
+            del self.items[index]
+            self.save_data()
+        else:
+            print("Invalid item index!")
+    
+    def reset_daily_items(self):
+        """Reset all daily items that were completed yesterday or earlier"""
+        today = datetime.datetime.now().date()
+        for item in self.items:
+            if item.daily and item.completed:
+                # Reset if completed before today
+                if item.completed_date and item.completed_date < today:
+                    item.reset()
+        self.save_data()
+    
+    def cleanup_old_items(self):
+        """Remove non-daily completed items that are older than 7 days"""
+        today = datetime.datetime.now().date()
+        self.items = [item for item in self.items 
+                     if not item.completed 
+                     or item.daily 
+                     or (today - item.completed_date).days <= 7
+                     or not item.completed_date]
+        self.save_data()
+    
+    def get_today_tasks(self) -> List[TodoItem]:
+        """Get high priority tasks for today"""
+        # Reset daily items first
+        self.reset_daily_items()
+        
+        # Get incomplete items sorted by priority
+        incomplete_items = [item for item in self.items if not item.completed]
+        incomplete_items.sort(key=lambda x: x.priority.value, reverse=True)
+        
+        # Return top 5 highest priority items + all daily items
+        today_tasks = []
+        daily_items = [item for item in incomplete_items if item.daily]
+        
+        # Add high priority items (limit to 5 non-daily items)
+        high_priority_items = [item for item in incomplete_items if not item.daily]
+        today_tasks.extend(high_priority_items[:5])
+        today_tasks.extend(daily_items)
+        
+        return today_tasks
+    
+    def get_all_tasks_by_priority(self) -> Dict[Priority, List[TodoItem]]:
+        """Get all tasks organized by priority"""
+        organized = {priority: [] for priority in Priority}
+        for item in self.items:
+            organized[item.priority].append(item)
+        return organized
+    
+    def display_today_tasks(self):
+        """Display today's tasks in a nice format"""
+        today_tasks = self.get_today_tasks()
+        
+        print("\n" + "="*50)
+        print("🎯 DO TODAY - HIGHEST PRIORITY TASKS")
+        print("="*50)
+        
+        if not today_tasks:
+            print("No tasks for today! Add some tasks or enjoy your free time! 🎉")
+            return
+        
+        for i, item in enumerate(today_tasks, 1):
+            status = "✓" if item.completed else " "
+            priority_icon = {
+                Priority.LOW: "🟢",
+                Priority.MEDIUM: "🟡", 
+                Priority.HIGH: "🟠",
+                Priority.URGENT: "🔴"
+            }
+            daily_icon = " 🔄" if item.daily else ""
+            print(f"{i}. [{status}] {priority_icon[item.priority]} {item.title}{daily_icon}")
+    
+    def display_all_tasks(self):
+        """Display all tasks organized by priority"""
+        organized = self.get_all_tasks_by_priority()
+        
+        print("\n" + "="*50)
+        print("📋 ALL TASKS (Organized by Priority)")
+        print("="*50)
+        
+        for priority in sorted(Priority, reverse=True):
+            items = organized[priority]
+            if items:
+                print(f"\n{priority.name} PRIORITY:")
+                for i, item in enumerate(items, 1):
+                    status = "✓" if item.completed else " "
+                    daily_icon = " 🔄" if item.daily else ""
+                    print(f"  [{status}] {item.title}{daily_icon}")
+    
+    def save_data(self):
+        """Save todo data to file"""
+        data = {
+            'items': [item.to_dict() for item in self.items]
+        }
+        try:
+            with open(self.filename, 'w') as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            print(f"Error saving data: {e}")
+    
+    def load_data(self):
+        """Load todo data from file"""
+        if os.path.exists(self.filename):
+            try:
+                with open(self.filename, 'r') as f:
+                    data = json.load(f)
+                    self.items = [TodoItem.from_dict(item_data) for item_data in data['items']]
+            except Exception as e:
+                print(f"Error loading data: {e}")
+                self.items = []
+
+def main():
+    todo_list = SmartTodoList()
+    
+    while True:
+        print("\n" + "="*50)
+        print("🤖 SMART TODO LIST MANAGER")
+        print("="*50)
+        print("1. View Today's Tasks")
+        print("2. View All Tasks")
+        print("3. Add New Task")
+        print("4. Complete Task")
+        print("5. Remove Task")
+        print("6. Auto-cleanup (remove old completed tasks)")
+        print("7. Exit")
+        
+        choice = input("\nChoose an option (1-7): ").strip()
+        
+        if choice == '1':
+            todo_list.display_today_tasks()
+            
+        elif choice == '2':
+            todo_list.display_all_tasks()
+            
+        elif choice == '3':
+            title = input("Enter task title: ").strip()
+            print("\nPriority levels:")
+            print("1. LOW 🟢")
+            print("2. MEDIUM 🟡") 
+            print("3. HIGH 🟠")
+            print("4. URGENT 🔴")
+            
+            priority_choice = input("Choose priority (1-4): ").strip()
+            priorities = {'1': Priority.LOW, '2': Priority.MEDIUM, '3': Priority.HIGH, '4': Priority.URGENT}
+            
+            daily_choice = input("Is this a daily task? (y/n): ").strip().lower()
+            daily = daily_choice == 'y'
+            
+            if priority_choice in priorities:
+                todo_list.add_item(title, priorities[priority_choice], daily)
+                print("Task added successfully! ✅")
+            else:
+                print("Invalid priority choice!")
+                
+        elif choice == '4':
+            todo_list.display_all_tasks()
+            try:
+                index = int(input("Enter task number to complete: ")) - 1
+                todo_list.complete_item(index)
+                print("Task completed! ✅")
+            except (ValueError, IndexError):
+                print("Invalid task number!")
+                
+        elif choice == '5':
+            todo_list.display_all_tasks()
+            try:
+                index = int(input("Enter task number to remove: ")) - 1
+                todo_list.remove_item(index)
+                print("Task removed! 🗑️")
+            except (ValueError, IndexError):
+                print("Invalid task number!")
+                
+        elif choice == '6':
+            todo_list.cleanup_old_items()
+            print("Old completed tasks cleaned up! 🧹")
+            
+        elif choice == '7':
+            print("Goodbye! 👋")
+            break
+            
+        else:
+            print("Invalid choice! Please try again.")
+
+if __name__ == "__main__":
+    main()
