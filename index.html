@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>To-do</title>
+<style>
+  /* One set of colors for light mode, one for dark. The rest of the page uses only these. */
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f1ea; --card: #fffdf8; --ink: #23211c; --soft: #6d675b; --line: #ddd6c7; --accent: #1f6f54; --on-accent: #fff; --late: #b3261e;
+    --p1: #4c8c4a; --p2: #c79a00; --p3: #d9660b; --p4: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #191a17; --card: #23251f; --ink: #ece8dd; --soft: #a49e90; --line: #3a3c34; --accent: #7cc7a6; --on-accent: #10201a; --late: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 32px 16px 64px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px; }
+  h1 { margin: 0; font-size: 30px; }
+  h2 { margin: 32px 0 8px; font-size: 18px; }
+  .soft { color: var(--soft); }
+
+  form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
+  label.title { flex: 1 1 100%; }
+  label.check { display: flex; gap: 6px; align-items: center; height: 40px; font-size: 15px; color: var(--ink); }
+  input:not([type=checkbox]), select, button { height: 40px; padding: 0 12px; font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; }
+  button { cursor: pointer; }
+  button.main { margin-left: auto; background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  ul { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-left: 5px solid var(--color); }
+  li + li { border-top: 1px solid var(--line); }
+  li .text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  li .meta { display: block; font-size: 13px; color: var(--soft); }
+  li .late { color: var(--late); font-weight: 600; }
+  li.done .name { text-decoration: line-through; color: var(--soft); }
+  li input { width: 20px; height: 20px; accent-color: var(--accent); }
+  li button { border: 0; background: none; color: var(--soft); }
+  li button:hover { color: var(--late); }
+  #error { color: var(--late); min-height: 24px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Do today</h1><span class="soft" id="date"></span></header>
+  <ul id="today"></ul>
+
+  <h2>Add a task</h2>
+  <form id="add">
+    <label class="title">Title <input name="title" required autocomplete="off"></label>
+    <label>Priority
+      <select name="priority">
+        <option value="4">Urgent</option><option value="3">High</option>
+        <option value="2" selected>Medium</option><option value="1">Low</option>
+      </select>
+    </label>
+    <label>Due date (optional) <input name="due_date" type="date"></label>
+    <label class="check"><input name="daily" type="checkbox"> Repeat daily</label>
+    <button class="main">Add task</button>
+  </form>
+  <p id="error" role="alert"></p>
+
+  <header><h2>All tasks</h2><button id="cleanup">Remove old completed tasks</button></header>
+  <ul id="all"></ul>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PRIORITY = { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent' };
+
+// Every call returns the whole list, so the page never drifts from the saved file.
+async function api(action, body) {
+  $('error').textContent = '';
+  try {
+    const res = await fetch('/api/' + action, body && {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (res.status === 409) await api('tasks'); // show the current list, then the reason
+      throw new Error(data.error);
+    }
+    draw(data);
+    return true;
+  } catch (e) {
+    $('error').textContent = e instanceof TypeError ? 'Cannot reach the app. Is web.py still running?' : e.message;
+    return false;
+  }
+}
+
+// Builds one row. Titles go in through textContent, so they can never run as HTML.
+function row(item, index, today) {
+  const li = document.createElement('li');
+  li.style.setProperty('--color', `var(--p${item.priority})`);
+  li.classList.toggle('done', item.completed);
+
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = box.disabled = item.completed;
+  box.setAttribute('aria-label', 'Complete ' + item.title);
+  box.onchange = async () => { box.checked = await api('complete', { index, title: item.title }); };
+
+  const text = document.createElement('span');
+  text.className = 'text';
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = item.title;
+  const meta = document.createElement('span');
+  meta.className = 'meta';
+  meta.textContent = PRIORITY[item.priority] + (item.daily ? ' · repeats daily' : '');
+  if (item.due_date && !item.completed) {
+    const due = document.createElement('span');
+    // Dates are YYYY-MM-DD, so comparing them as text also compares them in time.
+    due.className = item.due_date <= today ? 'late' : '';
+    due.textContent = ' · ' + (item.due_date < today ? 'overdue since ' + item.due_date
+      : item.due_date === today ? 'due today' : 'due ' + item.due_date);
+    meta.append(due);
+  }
+  text.append(name, meta);
+
+  const remove = document.createElement('button');
+  remove.textContent = '✕';
+  remove.setAttribute('aria-label', 'Remove ' + item.title);
+  remove.onclick = () => confirm(`Remove "${item.title}"?`) && api('remove', { index, title: item.title });
+
+  li.append(box, text, remove);
+  return li;
+}
+
+function draw({ date, today, items }) {
+  $('date').textContent = new Date(date + 'T00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const fill = (list, indexes, empty) => {
+    list.replaceChildren(...indexes.map((i) => row(items[i], i, date)));
+    if (!indexes.length) list.innerHTML = `<li class="soft">${empty}</li>`;
+  };
+  fill($('today'), today, 'Nothing left for today. Enjoy it!');
+  // Open tasks first, then by priority. The index stays attached to its task.
+  const order = items.map((_, i) => i).sort((a, b) =>
+    items[a].completed - items[b].completed || items[b].priority - items[a].priority);
+  fill($('all'), order, 'No tasks yet.');
+}
+
+$('add').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  const ok = await api('add', {
+    title: f.title.value, priority: Number(f.priority.value), daily: f.daily.checked, due_date: f.due_date.value,
+  });
+  if (ok) { e.target.reset(); f.due_date.disabled = false; f.title.focus(); } // keep the text if it failed
+};
+// Daily tasks are due every day, so a date would mean nothing.
+$('add').elements.daily.onchange = (e) => { $('add').elements.due_date.disabled = e.target.checked; };
+$('cleanup').onclick = () => api('cleanup', {});
+
+api('tasks');
+</script>
+</body>
+</html>

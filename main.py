@@ -3,7 +3,7 @@
 import json
 import datetime
 from enum import Enum
-from typing import List, Dict
+from typing import List, Dict, Optional
 import os
 
 # Higher number = more urgent. The numbers are also what gets saved to disk.
@@ -16,11 +16,13 @@ class Priority(Enum):
 class TodoItem:
     """One task, plus the code to turn it into JSON and back."""
 
-    def __init__(self, title: str, priority: Priority, daily: bool = False, completed: bool = False):
+    def __init__(self, title: str, priority: Priority, daily: bool = False, completed: bool = False,
+                 due_date: Optional[datetime.date] = None):
         self.title = title
         self.priority = priority
         self.daily = daily
         self.completed = completed
+        self.due_date = due_date
         self.created_date = datetime.datetime.now().date()
         self.completed_date = None
     
@@ -28,6 +30,18 @@ class TodoItem:
         self.completed = True
         self.completed_date = datetime.datetime.now().date()
     
+    def is_due(self):
+        """True if the task is due today or overdue."""
+        return self.due_date is not None and self.due_date <= datetime.date.today()
+
+    def due_label(self):
+        """Short text for the lists, like ' (due 2026-12-24)'."""
+        if not self.due_date or self.completed:
+            return ""
+        if self.due_date < datetime.date.today():
+            return f" ⚠️ overdue since {self.due_date}"
+        return " (due today)" if self.is_due() else f" (due {self.due_date})"
+
     def reset(self):
         # Only daily tasks come back. One-off tasks stay done.
         if self.daily:
@@ -41,6 +55,7 @@ class TodoItem:
             'priority': self.priority.value,
             'daily': self.daily,
             'completed': self.completed,
+            'due_date': self.due_date.isoformat() if self.due_date else None,
             'created_date': self.created_date.isoformat(),
             'completed_date': self.completed_date.isoformat() if self.completed_date else None
         }
@@ -54,6 +69,8 @@ class TodoItem:
             completed=data['completed']
         )
         item.created_date = datetime.date.fromisoformat(data['created_date'])
+        if data.get('due_date'):  # files saved before due dates existed lack this
+            item.due_date = datetime.date.fromisoformat(data['due_date'])
         if data['completed_date']:
             item.completed_date = datetime.date.fromisoformat(data['completed_date'])
         return item
@@ -66,9 +83,10 @@ class SmartTodoList:
         self.items: List[TodoItem] = []
         self.load_data()
     
-    def add_item(self, title: str, priority: Priority, daily: bool = False):
+    def add_item(self, title: str, priority: Priority, daily: bool = False,
+                 due_date: Optional[datetime.date] = None):
         """Add a new todo item"""
-        item = TodoItem(title, priority, daily)
+        item = TodoItem(title, priority, daily, due_date=due_date)
         self.items.append(item)
         self.save_data()
     
@@ -110,21 +128,23 @@ class SmartTodoList:
         self.save_data()
     
     def get_today_tasks(self) -> List[TodoItem]:
-        """Get high priority tasks for today"""
+        """Get everything due by today, then the most urgent tasks, then daily ones"""
         # Reset daily items first
         self.reset_daily_items()
         
-        # Get incomplete items sorted by priority
+        # Due by today first, then by priority, then the soonest due date
         incomplete_items = [item for item in self.items if not item.completed]
-        incomplete_items.sort(key=lambda x: x.priority.value, reverse=True)
+        incomplete_items.sort(key=lambda x: (not x.is_due(), -x.priority.value,
+                                             x.due_date or datetime.date.max))
         
-        # Return top 5 highest priority items + all daily items
+        # Return up to 5 one-off items + all daily items
         today_tasks = []
         daily_items = [item for item in incomplete_items if item.daily]
         
-        # Add high priority items (limit to 5 non-daily items)
-        high_priority_items = [item for item in incomplete_items if not item.daily]
-        today_tasks.extend(high_priority_items[:5])
+        # Limit to 5 one-off items, unless more than 5 are due. Never hide a due task.
+        one_off_items = [item for item in incomplete_items if not item.daily]
+        due_count = sum(item.is_due() for item in one_off_items)
+        today_tasks.extend(one_off_items[:max(5, due_count)])
         today_tasks.extend(daily_items)
         
         return today_tasks
@@ -159,7 +179,7 @@ class SmartTodoList:
                 Priority.URGENT: "🔴"
             }
             daily_icon = " 🔄" if item.daily else ""
-            print(f"{i}. [{status}] {priority_icon[item.priority]} {item.title}{daily_icon}")
+            print(f"{i}. [{status}] {priority_icon[item.priority]} {item.title}{daily_icon}{item.due_label()}")
     
     def display_all_tasks(self):
         """Display all tasks organized by priority"""
@@ -178,7 +198,7 @@ class SmartTodoList:
                     i = self.items.index(item) + 1
                     status = "✓" if item.completed else " "
                     daily_icon = " 🔄" if item.daily else ""
-                    print(f"  {i}. [{status}] {item.title}{daily_icon}")
+                    print(f"  {i}. [{status}] {item.title}{daily_icon}{item.due_label()}")
     
     def save_data(self):
         """Save todo data to file"""
@@ -204,6 +224,17 @@ class SmartTodoList:
                 os.replace(self.filename, backup)
                 print(f"Error loading data: {e}. Your old file is safe in {backup}")
                 self.items = []
+
+def ask_due_date():
+    """Keep asking until the date is valid or left blank (None)."""
+    while True:
+        text = input("Due date (YYYY-MM-DD, blank for none): ").strip()
+        if not text:
+            return None
+        try:
+            return datetime.date.fromisoformat(text)
+        except ValueError:
+            print("Please use a real date like 2026-12-24.")
 
 def main():
     todo_list = SmartTodoList()
@@ -244,9 +275,11 @@ def main():
             
             daily_choice = input("Is this a daily task? (y/n): ").strip().lower()
             daily = daily_choice == 'y'
+            # Daily tasks are due every day, so a date would mean nothing.
+            due_date = None if daily else ask_due_date()
             
             if priority_choice in priorities:
-                todo_list.add_item(title, priorities[priority_choice], daily)
+                todo_list.add_item(title, priorities[priority_choice], daily, due_date)
                 print("Task added successfully! ✅")
             else:
                 print("Invalid priority choice!")
