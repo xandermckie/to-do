@@ -1,9 +1,12 @@
+"""Smart to-do list for the terminal. Tasks are saved to todo_data.json."""
+
 import json
 import datetime
 from enum import Enum
-from typing import List, Dict, Optional
+from typing import List, Dict
 import os
 
+# Higher number = more urgent. The numbers are also what gets saved to disk.
 class Priority(Enum):
     LOW = 1
     MEDIUM = 2
@@ -11,6 +14,8 @@ class Priority(Enum):
     URGENT = 4
 
 class TodoItem:
+    """One task, plus the code to turn it into JSON and back."""
+
     def __init__(self, title: str, priority: Priority, daily: bool = False, completed: bool = False):
         self.title = title
         self.priority = priority
@@ -24,11 +29,13 @@ class TodoItem:
         self.completed_date = datetime.datetime.now().date()
     
     def reset(self):
+        # Only daily tasks come back. One-off tasks stay done.
         if self.daily:
             self.completed = False
             self.completed_date = None
     
     def to_dict(self):
+        # JSON has no date type, so dates are stored as text like 2026-12-22.
         return {
             'title': self.title,
             'priority': self.priority.value,
@@ -52,6 +59,8 @@ class TodoItem:
         return item
 
 class SmartTodoList:
+    """The list itself. Every change is saved to disk right away."""
+
     def __init__(self, filename: str = "todo_data.json"):
         self.filename = filename
         self.items: List[TodoItem] = []
@@ -64,20 +73,21 @@ class SmartTodoList:
         self.save_data()
     
     def complete_item(self, index: int):
-        """Mark an item as completed"""
-        if 0 <= index < len(self.items):
-            self.items[index].complete()
-            self.save_data()
-        else:
-            print("Invalid item index!")
+        """Mark an item as completed. Raises IndexError if there is no such item."""
+        self._check_index(index)
+        self.items[index].complete()
+        self.save_data()
     
     def remove_item(self, index: int):
-        """Remove an item from the list"""
-        if 0 <= index < len(self.items):
-            del self.items[index]
-            self.save_data()
-        else:
-            print("Invalid item index!")
+        """Remove an item from the list. Raises IndexError if there is no such item."""
+        self._check_index(index)
+        del self.items[index]
+        self.save_data()
+
+    def _check_index(self, index: int):
+        # Python reads items[-1] as "the last item", so typing 0 would hit the wrong task.
+        if not 0 <= index < len(self.items):
+            raise IndexError(index)
     
     def reset_daily_items(self):
         """Reset all daily items that were completed yesterday or earlier"""
@@ -95,8 +105,8 @@ class SmartTodoList:
         self.items = [item for item in self.items 
                      if not item.completed 
                      or item.daily 
-                     or (today - item.completed_date).days <= 7
-                     or not item.completed_date]
+                     or not item.completed_date  # check before the date math below
+                     or (today - item.completed_date).days <= 7]
         self.save_data()
     
     def get_today_tasks(self) -> List[TodoItem]:
@@ -138,7 +148,9 @@ class SmartTodoList:
             print("No tasks for today! Add some tasks or enjoy your free time! 🎉")
             return
         
-        for i, item in enumerate(today_tasks, 1):
+        for item in today_tasks:
+            # Show the same number that "Complete Task" and "Remove Task" ask for.
+            i = self.items.index(item) + 1
             status = "✓" if item.completed else " "
             priority_icon = {
                 Priority.LOW: "🟢",
@@ -151,20 +163,22 @@ class SmartTodoList:
     
     def display_all_tasks(self):
         """Display all tasks organized by priority"""
+        self.reset_daily_items()  # so yesterday's daily tasks do not still look done
         organized = self.get_all_tasks_by_priority()
         
         print("\n" + "="*50)
         print("📋 ALL TASKS (Organized by Priority)")
         print("="*50)
         
-        for priority in sorted(Priority, reverse=True):
+        for priority in reversed(Priority):
             items = organized[priority]
             if items:
                 print(f"\n{priority.name} PRIORITY:")
-                for i, item in enumerate(items, 1):
+                for item in items:
+                    i = self.items.index(item) + 1
                     status = "✓" if item.completed else " "
                     daily_icon = " 🔄" if item.daily else ""
-                    print(f"  [{status}] {item.title}{daily_icon}")
+                    print(f"  {i}. [{status}] {item.title}{daily_icon}")
     
     def save_data(self):
         """Save todo data to file"""
@@ -185,7 +199,10 @@ class SmartTodoList:
                     data = json.load(f)
                     self.items = [TodoItem.from_dict(item_data) for item_data in data['items']]
             except Exception as e:
-                print(f"Error loading data: {e}")
+                # Keep the unreadable file. The next save would overwrite it for good.
+                backup = self.filename + ".broken"
+                os.replace(self.filename, backup)
+                print(f"Error loading data: {e}. Your old file is safe in {backup}")
                 self.items = []
 
 def main():
@@ -213,6 +230,9 @@ def main():
             
         elif choice == '3':
             title = input("Enter task title: ").strip()
+            if not title:
+                print("A task needs a title!")
+                continue
             print("\nPriority levels:")
             print("1. LOW 🟢")
             print("2. MEDIUM 🟡") 
@@ -261,4 +281,8 @@ def main():
             print("Invalid choice! Please try again.")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        # Ctrl+C or Ctrl+D. Nothing is lost, every change was already saved.
+        print("\nGoodbye! 👋")
